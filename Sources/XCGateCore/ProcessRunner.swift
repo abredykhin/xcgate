@@ -72,6 +72,37 @@ public enum ProcessRunner {
         let errStr = String(data: stderrData.get(), encoding: .utf8) ?? ""
         return ProcessResult(exitCode: process.terminationStatus, stdout: outStr, stderr: errStr)
     }
+
+    /// Runs a subprocess inheriting stdin/stdout/stderr so build output streams live.
+    public static func runInherited(
+        executable: String,
+        arguments: [String] = [],
+        environment: [String: String]? = nil,
+        currentDirectory: String? = nil
+    ) -> Int32 {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: executable)
+        process.arguments = arguments
+        if let environment {
+            process.environment = environment
+        }
+        if let currentDirectory {
+            process.currentDirectoryURL = URL(fileURLWithPath: currentDirectory)
+        }
+
+        do {
+            try process.run()
+        } catch {
+            fputs("xcgate: failed to launch \(executable): \(error.localizedDescription)\n", stderr)
+            return 127
+        }
+
+        process.waitUntilExit()
+        if process.terminationReason == .uncaughtSignal {
+            return 128 + process.terminationStatus
+        }
+        return process.terminationStatus
+    }
 }
 
 final class LockedData: @unchecked Sendable {

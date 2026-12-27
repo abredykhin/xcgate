@@ -6,11 +6,20 @@ private func printUsage() {
     xcgate \(XCGateVersion.current) - Xcode build and simulator resource gate for shared Macs
 
     USAGE:
-      xcgate doctor [--json]     Inspect live VM pressure, swap, and device budget
-      xcgate --version           Print version
-      xcgate --help              Show this help
+      xcgate doctor [--json]               Inspect live VM pressure, swap, and device budget
+      xcgate build [--] <xcodebuild-args>  Run xcodebuild inside the FIFO compile queue
+      xcgate status                        Show active build slots and waiting queue
+      xcgate --version                     Print version
+      xcgate --help                        Show this help
     """
     print(usage)
+}
+
+private func stripLeadingSeparator(_ args: [String]) -> [String] {
+    if args.first == "--" {
+        return Array(args.dropFirst())
+    }
+    return args
 }
 
 let args = Array(CommandLine.arguments.dropFirst())
@@ -40,6 +49,17 @@ case "doctor":
     } else {
         print(report.formattedText())
     }
+    exit(0)
+
+case "build":
+    let passThrough = stripLeadingSeparator(Array(args.dropFirst()))
+    let gate = BuildGate()
+    let normalized = BuildGate.normalizedArgs(passThrough, defaultAction: .build)
+    exit(gate.run(args: normalized))
+
+case "status":
+    let gate = BuildGate()
+    print(gate.status().formattedText())
     exit(0)
 
 default:
