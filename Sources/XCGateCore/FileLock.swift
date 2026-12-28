@@ -41,7 +41,7 @@ public final class FileLock: @unchecked Sendable {
     /// currently holds the lock.
     public static func tryAcquire(path: String) throws -> FileLock? {
         try ensureParentDirectory(for: path)
-        let fd = open(path, O_CREAT | O_RDWR | O_CLOEXEC, 0o666)
+        let fd = open(path, O_CREAT | O_RDWR | O_CLOEXEC, 0o600)
         guard fd >= 0 else {
             throw FileLockError.openFailed(path: path, errno: errno)
         }

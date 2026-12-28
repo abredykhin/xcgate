@@ -57,7 +57,7 @@ cp .build/release/xcgate /usr/local/bin/xcgate
 ### Homebrew (from formula)
 
 ```bash
-brew install --build-from-source Formula/xcgate.rb
+brew install --HEAD --build-from-source Formula/xcgate.rb
 ```
 
 ## 🛠️ Usage
@@ -165,7 +165,7 @@ xcgate clean --apply
 
 ### 6. PreToolUse hook mode (`hook`)
 
-Drop `xcgate hook` into your coding agent's `PreToolUse` hook config (such as Claude Code), `xcgate hook` reads stdin JSON, checks whether the command invokes `xcodebuild` or `simctl boot` at command position, evaluates live memory pressure, and returns structured allow, warn, or deny JSON while always exiting `0`:
+Drop `xcgate hook` into your coding agent's `PreToolUse` hook config (such as Claude Code). It reads stdin JSON, checks whether the command invokes `xcodebuild` or `simctl boot` at command position, evaluates live memory pressure, and returns structured allow, warn, or deny JSON while always exiting `0`:
 
 ```json
 {

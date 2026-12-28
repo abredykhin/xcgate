@@ -22,6 +22,7 @@ public struct BuildGateConfig: Sendable, Equatable {
     public var pollInterval: TimeInterval
     public var bypassGate: Bool
     public var memoryConfig: MemoryGateConfig
+    public var testWatchdogConfig: TestWatchdogConfig
 
     public init(
         xcodebuildPath: String = "/usr/bin/xcodebuild",
@@ -31,7 +32,8 @@ public struct BuildGateConfig: Sendable, Equatable {
         timeoutSeconds: TimeInterval = 1800,
         pollInterval: TimeInterval = 0.2,
         bypassGate: Bool = false,
-        memoryConfig: MemoryGateConfig = MemoryGateConfig()
+        memoryConfig: MemoryGateConfig = MemoryGateConfig(),
+        testWatchdogConfig: TestWatchdogConfig = TestWatchdogConfig()
     ) {
         self.xcodebuildPath = xcodebuildPath
         self.stateDir = stateDir
@@ -41,6 +43,7 @@ public struct BuildGateConfig: Sendable, Equatable {
         self.pollInterval = max(0.01, pollInterval)
         self.bypassGate = bypassGate
         self.memoryConfig = memoryConfig
+        self.testWatchdogConfig = testWatchdogConfig
     }
 
     public static func fromEnvironment(
@@ -59,7 +62,8 @@ public struct BuildGateConfig: Sendable, Equatable {
             jobs: jobs,
             timeoutSeconds: timeout,
             bypassGate: bypass,
-            memoryConfig: MemoryGateConfig.fromEnvironment(env)
+            memoryConfig: MemoryGateConfig.fromEnvironment(env),
+            testWatchdogConfig: TestWatchdogConfig.fromEnvironment(env)
         )
     }
 
@@ -134,6 +138,34 @@ public struct BuildGate: Sendable {
         return [defaultAction.rawValue] + args
     }
 
+    /// Splits a `test` invocation into gated `build-for-testing` and ungated `test-without-building`.
+    /// Strips `-resultBundlePath <path>` from the compile phase so the result bundle is created only once.
+    public static func splitTestArgs(_ args: [String]) -> (buildArgs: [String], runArgs: [String]) {
+        var buildArgs: [String] = []
+        var runArgs: [String] = []
+        var skipNextForBuild = false
+
+        for arg in args {
+            if skipNextForBuild {
+                runArgs.append(arg)
+                skipNextForBuild = false
+                continue
+            }
+            if arg == BuildAction.test.rawValue {
+                buildArgs.append(BuildAction.buildForTesting.rawValue)
+                runArgs.append(BuildAction.testWithoutBuilding.rawValue)
+                continue
+            }
+            runArgs.append(arg)
+            if arg == "-resultBundlePath" {
+                skipNextForBuild = true
+                continue
+            }
+            buildArgs.append(arg)
+        }
+        return (buildArgs, runArgs)
+    }
+
     public func status() -> BuildPoolStatus {
         BuildPoolStatus(
             poolDir: config.buildPoolDir,
@@ -143,15 +175,62 @@ public struct BuildGate: Sendable {
         )
     }
 
-    /// Runs `xcodebuild` inside the FIFO compile queue with `-jobs` capping and memory gating.
+    /// Executes `xcodebuild` with action-aware slot gating:
+    /// - `test-without-building`: runs ungated under `TestWatchdog` (memory gate still enforced)
+    /// - `test`: runs `build-for-testing` inside the compile slot, releases the slot, then runs
+    ///   `test-without-building` ungated under `TestWatchdog`
+    /// - all other actions: hold a compile slot for the entire run
     public func run(
         args: [String],
+        forwardTestOutput: Bool = true,
         onMessage: (@Sendable (String) -> Void)? = nil
     ) -> Int32 {
         let log: @Sendable (String) -> Void = onMessage ?? { msg in
             fputs("\(msg)\n", stderr)
         }
 
+        let action = Self.detectAction(in: args)
+
+        if action == .testWithoutBuilding {
+            if let memoryExit = checkMemoryGate(log: log) {
+                return memoryExit
+            }
+            return TestWatchdog.run(
+                executable: config.xcodebuildPath,
+                arguments: args,
+                environment: environment,
+                config: config.testWatchdogConfig,
+                forwardOutput: forwardTestOutput,
+                onMessage: log
+            )
+        }
+
+        if action == .test {
+            let (buildArgs, runArgs) = Self.splitTestArgs(args)
+            let buildStatus = runInCompileSlot(args: buildArgs, log: log)
+            guard buildStatus == 0 else {
+                return buildStatus
+            }
+            if let memoryExit = checkMemoryGate(log: log) {
+                return memoryExit
+            }
+            return TestWatchdog.run(
+                executable: config.xcodebuildPath,
+                arguments: runArgs,
+                environment: environment,
+                config: config.testWatchdogConfig,
+                forwardOutput: forwardTestOutput,
+                onMessage: log
+            )
+        }
+
+        return runInCompileSlot(args: args, log: log)
+    }
+
+    private func runInCompileSlot(
+        args: [String],
+        log: @escaping @Sendable (String) -> Void
+    ) -> Int32 {
         if let memoryExit = checkMemoryGate(log: log) {
             return memoryExit
         }
@@ -200,7 +279,6 @@ public struct BuildGate: Sendable {
         }
         defer { lease.release() }
 
-        // Re-check memory after waiting in the queue.
         if let memoryExit = checkMemoryGate(log: log) {
             return memoryExit
         }
